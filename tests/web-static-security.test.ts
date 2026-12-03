@@ -69,17 +69,21 @@ describe("Frontend Security Static Audit & Plugin Packaging Verification", () =>
     execFileSync(process.execPath, ["--check", join(ROOT, "dist", "mcp-server.mjs")]);
   });
 
-  it("packages valid Antigravity plugin manifests in root and .agents/plugins/agy-gcp-companion", () => {
+  it("packages valid Antigravity plugin manifests and single-file MCP App HTML in root and .agents/plugins/agy-gcp-companion", () => {
     for (const base of [ROOT, join(ROOT, ".agents", "plugins", "agy-gcp-companion")]) {
       const pluginJson = JSON.parse(readFileSync(join(base, "plugin.json"), "utf-8")) as {
         name: string;
         version: string;
         logo: string;
+        keywords: string[];
       };
       assert.equal(pluginJson.name, "agy-gcp-companion");
       assert.equal(pluginJson.version, "1.3.0");
       assert.ok(existsSync(join(base, pluginJson.logo)));
       assert.ok(existsSync(join(base, "LICENSE")));
+      assert.ok(pluginJson.keywords.includes("mcp-app"));
+      assert.ok(pluginJson.keywords.includes("sidebar"));
+      assert.ok(!pluginJson.keywords.includes("sidecar"));
 
       const mcpJson = JSON.parse(readFileSync(join(base, "mcp_config.json"), "utf-8")) as {
         mcpServers: Record<string, { command: string; args: string[]; cwd: string }>;
@@ -88,19 +92,35 @@ describe("Frontend Security Static Audit & Plugin Packaging Verification", () =>
       assert.equal(mcpJson.mcpServers["gcp-companion"].cwd, "${PLUGIN_ROOT}");
       assert.ok(existsSync(join(base, "dist", "mcp-server.mjs")));
 
-      const sidecarDir = join(base, "sidecars", "gcp-companion");
-      const sidecarJson = JSON.parse(readFileSync(join(sidecarDir, "sidecar.json"), "utf-8")) as {
-        command: string;
-        args: string[];
-        has_web_ui: boolean;
-        ui_config: { views: Array<{ entrypoint: string }> };
-      };
-      assert.equal(sidecarJson.has_web_ui, true);
-      assert.equal(
-        sidecarJson.ui_config.views[0].entrypoint,
-        "SIDECAR_UI_ENTRYPOINT_AUX_PANE"
+      const appHtmlPath = join(base, "dist", "gcp-companion-app.html");
+      assert.ok(existsSync(appHtmlPath), `Expected built MCP App HTML at ${appHtmlPath}`);
+      const appHtml = readFileSync(appHtmlPath, "utf-8");
+      const byteLength = Buffer.byteLength(appHtml, "utf-8");
+      assert.ok(byteLength > 1000, "Expected non-empty built MCP App HTML");
+      assert.ok(
+        byteLength < 1024 * 1024,
+        `Expected MCP App HTML < 1 MiB, got ${byteLength} bytes`
       );
-      assert.ok(existsSync(resolve(sidecarDir, sidecarJson.args[0])));
+      assert.equal(
+        /<script\b[^>]*\bsrc\s*=/i.test(appHtml),
+        false,
+        "MCP App HTML must not contain external <script src=...> tags"
+      );
+      assert.equal(
+        /<link\b[^>]*\bhref\s*=/i.test(appHtml),
+        false,
+        "MCP App HTML must not contain external <link href=...> tags"
+      );
+      assert.ok(
+        appHtml.includes("data:image/svg+xml;base64,"),
+        "Expected inline base64 logo data URI inside MCP App HTML"
+      );
+
+      assert.equal(
+        existsSync(join(base, "sidecars")),
+        false,
+        `Legacy sidecars/ directory must not exist in ${base}`
+      );
       assert.ok(existsSync(join(base, "skills", "gcp-companion", "SKILL.md")));
     }
   });

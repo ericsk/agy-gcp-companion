@@ -51,6 +51,7 @@ import {
   setLocalePreference,
   t,
 } from "./i18n/index.js";
+import { subscribeMcpExternalRefresh } from "./mcp-app-bridge.js";
 
                                                      
                                                                   
@@ -5104,4 +5105,18 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
   });
 }
 
-void loadData(false);
+let externalRefreshSubscribed = false;
+
+export function bootCompanionApp()       {
+  if (!externalRefreshSubscribed) {
+    externalRefreshSubscribed = true;
+    subscribeMcpExternalRefresh(() => {
+      void loadData(false);
+    });
+  }
+  void loadData(false);
+}
+
+if (!(globalThis                                         ).__AGY_DEFER_AUTO_BOOT__) {
+  bootCompanionApp();
+}

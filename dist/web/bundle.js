@@ -3442,21 +3442,48 @@ function renderServiceBreakdownList(
 }
 
 
+// --- mcp-app-bridge.js ---
+function getMcpAppBridge()                      {
+  if (typeof window !== "undefined") {
+    const winBridge = (window                                ).__AGY_MCP_APP_BRIDGE__;
+    if (winBridge) return winBridge;
+  }
+  const globalBridge = (globalThis                                ).__AGY_MCP_APP_BRIDGE__;
+  return globalBridge ?? null;
+}
+function isMcpAppMode()          {
+  return getMcpAppBridge() !== null;
+}
+function consumeInitialMcpBootstrap()                                    {
+  const bridge = getMcpAppBridge();
+  if (!bridge) return null;
+  return bridge.consumeInitialBootstrap();
+}
+async function callMcpUiAction   (
+  action        ,
+  payload                          ,
+  isMutation = false
+)             {
+  const bridge = getMcpAppBridge();
+  if (!bridge) {
+    throw new Error("MCP App bridge is not initialized.");
+  }
+  return bridge.callUiAction   (action, payload, isMutation);
+}
+async function openMcpExternalLink(url        )                   {
+  const bridge = getMcpAppBridge();
+  if (!bridge) return false;
+  return bridge.openExternalLink(url);
+}
+function subscribeMcpExternalRefresh(listener            )             {
+  const bridge = getMcpAppBridge();
+  if (!bridge) return () => {};
+  return bridge.onExternalRefresh(listener);
+}
+
+
 // --- api.js ---
-             
-                           
-                             
-                           
-                            
-                            
-                         
-                         
-             
-                   
-                             
-                      
-                      
-                          
+
 
                         
                     
@@ -3573,6 +3600,13 @@ async function apiPost   (
 async function fetchBootstrap(
   forceRefresh = false
 )                                      {
+  if (isMcpAppMode()) {
+    if (!forceRefresh) {
+      const initial = consumeInitialMcpBootstrap();
+      if (initial) return initial;
+    }
+    return callMcpUiAction                            ("bootstrap", { forceRefresh }, false);
+  }
   const query = forceRefresh ? "?refresh=1" : "";
   const res = await fetchEndpoint(`api/bootstrap${query}`, {
     method: "GET",
@@ -3604,6 +3638,9 @@ async function fetchBootstrap(
 async function fetchProjectsSection(
   forceRefresh = false
 )                                     {
+  if (isMcpAppMode()) {
+    return callMcpUiAction                           ("projects", { forceRefresh }, false);
+  }
   const query = forceRefresh ? "?refresh=1" : "";
   const res = await fetchEndpoint(`api/projects${query}`, {
     method: "GET",
@@ -3624,6 +3661,9 @@ async function fetchProjectsSection(
 async function fetchBillingSection(
   forceRefresh = false
 )                                    {
+  if (isMcpAppMode()) {
+    return callMcpUiAction                          ("billing", { forceRefresh }, false);
+  }
   const query = forceRefresh ? "?refresh=1" : "";
   const res = await fetchEndpoint(`api/billing${query}`, {
     method: "GET",
@@ -3651,6 +3691,9 @@ async function fetchBillingSection(
 async function fetchBudgetsSection(
   forceRefresh = false
 )                                    {
+  if (isMcpAppMode()) {
+    return callMcpUiAction                          ("budgets", { forceRefresh }, false);
+  }
   const query = forceRefresh ? "?refresh=1" : "";
   const res = await fetchEndpoint(`api/budgets${query}`, {
     method: "GET",
@@ -3671,6 +3714,9 @@ async function fetchBudgetsSection(
 async function fetchSpendSection(
   forceRefresh = false
 )                                  {
+  if (isMcpAppMode()) {
+    return callMcpUiAction                        ("spend", { forceRefresh }, false);
+  }
   const query = forceRefresh ? "?refresh=1" : "";
   const res = await fetchEndpoint(`api/spend${query}`, {
     method: "GET",
@@ -3705,6 +3751,13 @@ async function fetchSpendSection(
 async function switchActiveAccountProgressive(
   account        
 )                                     {
+  if (isMcpAppMode()) {
+    return callMcpUiAction                           (
+      "set_active_account",
+      { account, progressive: true },
+      true
+    );
+  }
   return apiPost                           ("./api/active-account", {
     account,
     progressive: true,
@@ -3715,6 +3768,25 @@ async function updateCloudPreferencesProgressive(prefs
                                        
                      
  )                                      {
+  if (isMcpAppMode()) {
+    const data = await callMcpUiAction  
+                                             
+                                           
+      ("update_preferences", { ...prefs, progressive: true }, true);
+    if (data.bootstrap) {
+      return data.bootstrap;
+    }
+    if (data.overview) {
+      return {
+        auth: data.overview.auth,
+        preferences: data.overview.preferences,
+        pluginUpdate: data.overview.pluginUpdate,
+        spendConfigured: data.overview.summary.spendConfigured,
+        cachedOverview: data.overview,
+      };
+    }
+    throw new Error("Unexpected response from preferences update.");
+  }
   const data = await apiPost  
                                            
                                          
@@ -3737,6 +3809,9 @@ async function updateCloudPreferencesProgressive(prefs
   throw new Error("Unexpected response from preferences update.");
 }
 async function fetchOverview(forceRefresh = false)                                     {
+  if (isMcpAppMode()) {
+    return callMcpUiAction                           ("overview", { forceRefresh }, false);
+  }
   await ensureSession(false);
   const query = forceRefresh ? "?refresh=1" : "";
   const res = await fetchEndpoint(`api/overview${query}`, {
@@ -3751,12 +3826,28 @@ async function fetchOverview(forceRefresh = false)                              
   return payload;
 }
 async function switchActiveProject(projectId        )                                     {
+  if (isMcpAppMode()) {
+    const data = await callMcpUiAction                                         (
+      "set_active_project",
+      { projectId },
+      true
+    );
+    return data.overview;
+  }
   const data = await apiPost                                         ("./api/active-project", {
     projectId,
   });
   return data.overview;
 }
 async function switchActiveAccount(account        )                                     {
+  if (isMcpAppMode()) {
+    const data = await callMcpUiAction                                         (
+      "set_active_account",
+      { account },
+      true
+    );
+    return data.overview;
+  }
   const data = await apiPost                                         ("./api/active-account", {
     account,
   });
@@ -3766,6 +3857,14 @@ async function togglePinProject(
   projectId        ,
   pinned         
 )                                     {
+  if (isMcpAppMode()) {
+    const data = await callMcpUiAction                                         (
+      "pin_project",
+      { projectId, pinned },
+      true
+    );
+    return data.overview;
+  }
   const data = await apiPost                                         ("./api/pin-project", {
     projectId,
     pinned,
@@ -3776,6 +3875,13 @@ async function setProjectBillingAccountApi(
   projectId        ,
   billingAccountId        
 )                                                                                {
+  if (isMcpAppMode()) {
+    return callMcpUiAction                                                                      (
+      "set_project_billing",
+      { projectId, billingAccountId },
+      true
+    );
+  }
   return apiPost                                                                      (
     "./api/project-billing",
     {
@@ -3788,6 +3894,13 @@ async function deleteProjectApi(
   projectId        ,
   confirmProjectId        
 )                                                                         {
+  if (isMcpAppMode()) {
+    return callMcpUiAction                                                               (
+      "delete_project",
+      { projectId, confirmProjectId },
+      true
+    );
+  }
   return apiPost                                                               (
     "./api/delete-project",
     {
@@ -3805,12 +3918,28 @@ async function updateCompanionPreferences(prefs
                             
                              
  )                                     {
+  if (isMcpAppMode()) {
+    const data = await callMcpUiAction                                         (
+      "update_preferences",
+      prefs,
+      true
+    );
+    return data.overview;
+  }
   const data = await apiPost                                         ("./api/preferences", prefs);
   return data.overview;
 }
 async function discoverExportTablesApi(
   hostProjectId        
 )                                    {
+  if (isMcpAppMode()) {
+    const data = await callMcpUiAction                                      (
+      "discover_export_tables",
+      { hostProjectId },
+      false
+    );
+    return data.tables;
+  }
   const data = await apiPost                                      (
     "./api/billing-export/discover",
     { hostProjectId }
@@ -3823,6 +3952,14 @@ async function configureExportTableApi(params
                          
                    
  )                                     {
+  if (isMcpAppMode()) {
+    const data = await callMcpUiAction                                         (
+      "configure_export_table",
+      params,
+      true
+    );
+    return data.overview;
+  }
   const data = await apiPost                                         (
     "./api/billing-export/configure",
     params
@@ -3835,6 +3972,14 @@ async function fetchProjectBreakdownApi(projectId        )
                                        
                            
    {
+  if (isMcpAppMode()) {
+    return callMcpUiAction  
+                                 
+                                        
+                                           
+                               
+      ("project_breakdown", { projectId }, false);
+  }
   const res = await fetchEndpoint(
     `api/project-breakdown?projectId=${encodeURIComponent(projectId)}`,
     {
@@ -3859,6 +4004,14 @@ async function enableGcpServiceApi(
   projectId        ,
   serviceName        
 )                                     {
+  if (isMcpAppMode()) {
+    const data = await callMcpUiAction                                         (
+      "enable_service",
+      { projectId, serviceName },
+      true
+    );
+    return data.overview;
+  }
   const data = await apiPost                                         ("./api/enable-service", {
     projectId,
     serviceName,
@@ -3866,6 +4019,14 @@ async function enableGcpServiceApi(
   return data.overview;
 }
 async function startBrowserLoginApi()                                     {
+  if (isMcpAppMode()) {
+    const data = await callMcpUiAction                                         (
+      "auth_login",
+      {},
+      true
+    );
+    return data.overview;
+  }
   const data = await apiPost                                         (
     "./api/auth-login",
     {},
@@ -3875,6 +4036,14 @@ async function startBrowserLoginApi()                                     {
   return data.overview;
 }
 async function checkPluginUpdateApi()                                     {
+  if (isMcpAppMode()) {
+    const data = await callMcpUiAction                                         (
+      "check_plugin_update",
+      {},
+      true
+    );
+    return data.overview;
+  }
   const data = await apiPost                                         (
     "./api/plugin-update/check",
     {},
@@ -3884,6 +4053,14 @@ async function checkPluginUpdateApi()                                     {
   return data.overview;
 }
 async function applyPluginUpdateApi()                                     {
+  if (isMcpAppMode()) {
+    const data = await callMcpUiAction                                         (
+      "apply_plugin_update",
+      {},
+      true
+    );
+    return data.overview;
+  }
   const data = await apiPost                                         (
     "./api/plugin-update/apply",
     {},
@@ -3895,6 +4072,7 @@ async function applyPluginUpdateApi()                                     {
 
 
 // --- app.js ---
+
 
 
 
@@ -8952,6 +9130,19 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
   });
 }
 
-void loadData(false);
+let externalRefreshSubscribed = false;
+function bootCompanionApp()       {
+  if (!externalRefreshSubscribed) {
+    externalRefreshSubscribed = true;
+    subscribeMcpExternalRefresh(() => {
+      void loadData(false);
+    });
+  }
+  void loadData(false);
+}
+
+if (!(globalThis                                         ).__AGY_DEFER_AUTO_BOOT__) {
+  bootCompanionApp();
+}
 
 })();

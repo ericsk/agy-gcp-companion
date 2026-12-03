@@ -13,5 +13,9 @@
     "dev:sidecar": "npm run build && PORT=8787 node dist/sidecar.mjs",
     "install:global": "npm run build && node scripts/install-global.mjs",
     "uninstall:global": "node scripts/uninstall-global.mjs"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.1.0",
+    "esbuild": "^0.25.5"
   }
 }

@@ -1,8 +1,21 @@
-import { resolve } from "node:path";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CompanionService } from "../core/companion-service.ts";
 import { sanitizeErrorMessage } from "../core/security.ts";
+import type { LocalePreference } from "../core/types.ts";
 import { getPluginVersion } from "../core/updater.ts";
+
+export const MCP_APP_RESOURCE_URI = "ui://gcp-companion/app.html";
+export const MCP_APP_RESOURCE_MIME = "text/html;profile=mcp-app";
+const MCP_UI_EXTENSION_ID = "io.modelcontextprotocol/ui";
+const FALLBACK_APP_HTML =
+  "<!doctype html><html><body><p>GCP Companion MCP App HTML not built. Run npm run build.</p></body></html>";
+
+export interface GcpCompanionMcpHandlerOptions {
+  appHtmlPath?: string;
+}
 
 export interface JsonRpcRequest {
   jsonrpc: "2.0";
@@ -261,6 +274,96 @@ const TOOL_DEFINITIONS = [
   },
 ] as const;
 
+const PANEL_TOOL_DEFINITION = {
+  name: "gcp_companion_panel",
+  description:
+    "Open the interactive GCP Companion panel (Overview, Projects, Billing) in Antigravity Sidebar or Auxiliary Side Pane, and return a concise local GCP status summary.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      forceRefresh: {
+        type: "boolean",
+        description: "Bypass cached bootstrap metadata.",
+      },
+    },
+    additionalProperties: false,
+  },
+  annotations: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+  },
+  _meta: {
+    ui: {
+      resourceUri: MCP_APP_RESOURCE_URI,
+    },
+    "com.google.antigravity/ui": {
+      entrypoints: [
+        { type: "aux_pane", title: "GCP Companion" },
+        { type: "global", title: "GCP Companion" },
+      ],
+    },
+  },
+} as const;
+
+const UI_ACTION_TOOL_DEFINITION = {
+  name: "gcp_companion_ui_action",
+  description:
+    "Internal app-only bridge tool for the GCP Companion MCP App UI to load sections and perform authenticated user actions.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      action: {
+        type: "string",
+        enum: [
+          "bootstrap",
+          "projects",
+          "billing",
+          "budgets",
+          "spend",
+          "overview",
+          "project_breakdown",
+          "discover_export_tables",
+          "set_active_project",
+          "set_active_account",
+          "pin_project",
+          "set_project_billing",
+          "delete_project",
+          "update_preferences",
+          "configure_export_table",
+          "enable_service",
+          "auth_login",
+          "check_plugin_update",
+          "apply_plugin_update",
+        ],
+      },
+      payload: { type: "object" },
+      uiSessionToken: { type: "string" },
+    },
+    required: ["action"],
+    additionalProperties: false,
+  },
+  _meta: {
+    ui: {
+      visibility: ["app"],
+    },
+  },
+} as const;
+
+const MUTATION_UI_ACTIONS = new Set([
+  "set_active_project",
+  "set_active_account",
+  "pin_project",
+  "set_project_billing",
+  "delete_project",
+  "update_preferences",
+  "configure_export_table",
+  "enable_service",
+  "auth_login",
+  "check_plugin_update",
+  "apply_plugin_update",
+]);
+
 const RESOURCE_DEFINITIONS = [
   {
     uri: "gcp-companion://overview",
@@ -280,18 +383,70 @@ const RESOURCE_DEFINITIONS = [
     description: "Cloud Billing accounts, configured budgets, and BigQuery spend breakdown.",
     mimeType: "application/json",
   },
+  {
+    uri: MCP_APP_RESOURCE_URI,
+    name: "GCP Companion Interactive UI",
+    description:
+      "Interactive Antigravity MCP App panel for GCP Overview, Projects, Billing, Budgets, and BigQuery Spend.",
+    mimeType: MCP_APP_RESOURCE_MIME,
+  },
 ] as const;
 
 export class GcpCompanionMcpHandler {
   readonly service: CompanionService;
+  private readonly appHtmlPathOption?: string;
+  private readonly uiSessionToken: string;
+  private clientSupportsMcpApps = false;
 
-  constructor(service: CompanionService = new CompanionService()) {
+  constructor(
+    service: CompanionService = new CompanionService(),
+    options: GcpCompanionMcpHandlerOptions = {}
+  ) {
     this.service = service;
+    this.appHtmlPathOption = options.appHtmlPath;
+    this.uiSessionToken = randomBytes(24).toString("hex");
+  }
+
+  private readAppHtml(): string {
+    const candidates: string[] = [];
+    const envPath = process.env.GCP_COMPANION_APP_HTML?.trim();
+    if (envPath) {
+      candidates.push(resolve(envPath));
+    }
+    const optPath = this.appHtmlPathOption?.trim();
+    if (optPath) {
+      candidates.push(resolve(optPath));
+    }
+    const here = dirname(fileURLToPath(import.meta.url));
+    candidates.push(
+      resolve(here, "..", "gcp-companion-app.html"),
+      resolve(here, "gcp-companion-app.html"),
+      resolve(here, "..", "..", "dist", "gcp-companion-app.html")
+    );
+
+    for (const candidate of candidates) {
+      if (existsSync(candidate)) {
+        return readFileSync(candidate, "utf-8").replace(/^\uFEFF/, "");
+      }
+    }
+    return FALLBACK_APP_HTML;
+  }
+
+  private verifyUiSessionToken(provided: unknown): boolean {
+    if (typeof provided !== "string" || !provided) {
+      return false;
+    }
+    const providedBuf = Buffer.from(provided, "utf-8");
+    const expectedBuf = Buffer.from(this.uiSessionToken, "utf-8");
+    if (providedBuf.length !== expectedBuf.length) {
+      return false;
+    }
+    return timingSafeEqual(providedBuf, expectedBuf);
   }
 
   async handleMessage(msg: JsonRpcRequest): Promise<JsonRpcResponse | null> {
     // Notifications do not carry an `id` and must not receive a response
-    if (msg.id === undefined) {
+    if (msg.id === undefined || (msg.id === null && msg.method.startsWith("notifications/"))) {
       return null;
     }
 
@@ -303,15 +458,32 @@ export class GcpCompanionMcpHandler {
             typeof msg.params?.protocolVersion === "string"
               ? msg.params.protocolVersion
               : "2024-11-05";
+          const clientCaps =
+            msg.params?.capabilities && typeof msg.params.capabilities === "object"
+              ? (msg.params.capabilities as Record<string, unknown>)
+              : null;
+          const clientExtensions =
+            clientCaps?.extensions && typeof clientCaps.extensions === "object"
+              ? (clientCaps.extensions as Record<string, unknown>)
+              : null;
+          this.clientSupportsMcpApps = Boolean(clientExtensions?.[MCP_UI_EXTENSION_ID]);
+
+          const capabilities: Record<string, unknown> = {
+            tools: {},
+            resources: {},
+          };
+          if (this.clientSupportsMcpApps) {
+            capabilities.extensions = {
+              [MCP_UI_EXTENSION_ID]: {},
+            };
+          }
+
           return {
             jsonrpc: "2.0",
             id,
             result: {
               protocolVersion: requestedVersion,
-              capabilities: {
-                tools: {},
-                resources: {},
-              },
+              capabilities,
               serverInfo: {
                 name: "agy-gcp-companion",
                 version: getPluginVersion(),
@@ -323,12 +495,16 @@ export class GcpCompanionMcpHandler {
         case "ping":
           return { jsonrpc: "2.0", id, result: {} };
 
-        case "tools/list":
+        case "tools/list": {
+          const tools = this.clientSupportsMcpApps
+            ? [...TOOL_DEFINITIONS, PANEL_TOOL_DEFINITION, UI_ACTION_TOOL_DEFINITION]
+            : [...TOOL_DEFINITIONS, PANEL_TOOL_DEFINITION];
           return {
             jsonrpc: "2.0",
             id,
-            result: { tools: TOOL_DEFINITIONS },
+            result: { tools },
           };
+        }
 
         case "prompts/list":
           return {
@@ -346,6 +522,31 @@ export class GcpCompanionMcpHandler {
 
         case "resources/read": {
           const uri = String(msg.params?.uri ?? "");
+          if (uri === MCP_APP_RESOURCE_URI) {
+            const html = this.readAppHtml();
+            return {
+              jsonrpc: "2.0",
+              id,
+              result: {
+                contents: [
+                  {
+                    uri: MCP_APP_RESOURCE_URI,
+                    mimeType: MCP_APP_RESOURCE_MIME,
+                    text: html,
+                    _meta: {
+                      ui: {
+                        prefersBorder: false,
+                        csp: {
+                          connectDomains: [],
+                          resourceDomains: [],
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+            };
+          }
           const content = await this.readResource(uri);
           return {
             jsonrpc: "2.0",
@@ -369,6 +570,40 @@ export class GcpCompanionMcpHandler {
               ? (msg.params.arguments as Record<string, unknown>)
               : {};
           try {
+            if (toolName === "gcp_companion_panel") {
+              const panelOutput = await this.executePanelTool(rawArgs);
+              return {
+                jsonrpc: "2.0",
+                id,
+                result: {
+                  content: [
+                    {
+                      type: "text",
+                      text: JSON.stringify(panelOutput.conciseSummary, null, 2),
+                    },
+                  ],
+                  structuredContent: panelOutput.structuredContent,
+                  isError: false,
+                },
+              };
+            }
+            if (toolName === "gcp_companion_ui_action") {
+              const output = await this.executeUiAction(rawArgs);
+              return {
+                jsonrpc: "2.0",
+                id,
+                result: {
+                  content: [
+                    {
+                      type: "text",
+                      text: JSON.stringify(output),
+                    },
+                  ],
+                  structuredContent: output as Record<string, unknown>,
+                  isError: false,
+                },
+              };
+            }
             const output = await this.executeTool(toolName, rawArgs);
             return {
               jsonrpc: "2.0",
@@ -423,6 +658,205 @@ export class GcpCompanionMcpHandler {
           message: sanitizeErrorMessage(err),
         },
       };
+    }
+  }
+
+  private async executePanelTool(args: Record<string, unknown>): Promise<{
+    conciseSummary: Record<string, unknown>;
+    structuredContent: Record<string, unknown>;
+  }> {
+    const bootstrap = await this.service.getBootstrap({
+      forceRefresh: Boolean(args.forceRefresh),
+    });
+    const activeAccount = bootstrap.preferences.maskEmails
+      ? bootstrap.auth.maskedActiveAccount
+      : bootstrap.auth.activeAccount;
+    const conciseSummary = {
+      panel: "GCP Companion",
+      authenticated: bootstrap.auth.authenticated,
+      source: bootstrap.auth.source,
+      gcloudInstalled: bootstrap.auth.gcloudInstalled,
+      activeAccount,
+      activeProject: bootstrap.auth.activeProject,
+      spendConfigured: bootstrap.spendConfigured,
+      demoMode: bootstrap.preferences.demoMode,
+      pinnedProjectsCount: bootstrap.preferences.pinnedProjects.length,
+      cachedSummary: bootstrap.cachedOverview?.summary ?? null,
+      setupHint: bootstrap.auth.setupHint,
+    };
+    const safeBootstrap =
+      Buffer.byteLength(JSON.stringify(bootstrap), "utf-8") > 512 * 1024
+        ? { ...bootstrap, cachedOverview: null }
+        : bootstrap;
+    const structuredContent: Record<string, unknown> = {
+      bootstrap: safeBootstrap,
+      ...(this.clientSupportsMcpApps ? { uiSessionToken: this.uiSessionToken } : {}),
+    };
+    return { conciseSummary, structuredContent };
+  }
+
+  private async executeUiAction(args: Record<string, unknown>): Promise<unknown> {
+    const action = typeof args.action === "string" ? args.action : "";
+    const p: Record<string, unknown> =
+      args.payload && typeof args.payload === "object" && !Array.isArray(args.payload)
+        ? (args.payload as Record<string, unknown>)
+        : {};
+
+    if (MUTATION_UI_ACTIONS.has(action) && !this.verifyUiSessionToken(args.uiSessionToken)) {
+      throw new Error("Invalid or missing UI session token.");
+    }
+
+    switch (action) {
+      case "bootstrap": {
+        const bootstrap = await this.service.getBootstrap({
+          forceRefresh: Boolean(p.forceRefresh),
+        });
+        return {
+          ...bootstrap,
+          uiSessionToken: this.uiSessionToken,
+        };
+      }
+
+      case "projects":
+        return this.service.getProjectsSection({
+          forceRefresh: Boolean(p.forceRefresh),
+        });
+
+      case "billing":
+        return this.service.getBillingSection({
+          forceRefresh: Boolean(p.forceRefresh),
+        });
+
+      case "budgets":
+        return this.service.getBudgetsSection({
+          forceRefresh: Boolean(p.forceRefresh),
+        });
+
+      case "spend":
+        return this.service.getSpendSection({
+          forceRefresh: Boolean(p.forceRefresh),
+        });
+
+      case "overview":
+        return this.service.getOverview({
+          forceRefresh: Boolean(p.forceRefresh),
+        });
+
+      case "project_breakdown":
+        return this.service.getProjectCostBreakdown(String(p.projectId ?? ""));
+
+      case "discover_export_tables": {
+        const tables = await this.service.discoverExportTables(String(p.hostProjectId ?? ""));
+        return { tables };
+      }
+
+      case "set_active_project": {
+        const res = await this.service.setActiveProject(String(p.projectId ?? ""));
+        const overview = await this.service.getFastOverviewAfterLocalMutation();
+        return { ...res, overview };
+      }
+
+      case "set_active_account": {
+        const res = await this.service.setActiveAccount(String(p.account ?? ""));
+        if (p.progressive === true) {
+          return res;
+        }
+        const overview = await this.service.getOverview({ forceRefresh: false });
+        return { ...res, overview };
+      }
+
+      case "pin_project": {
+        this.service.setPinnedProject(String(p.projectId ?? ""), Boolean(p.pinned));
+        const overview = await this.service.getFastOverviewAfterLocalMutation();
+        return { overview };
+      }
+
+      case "set_project_billing": {
+        const res = await this.service.setProjectBillingAccount(
+          String(p.projectId ?? ""),
+          String(p.billingAccountId ?? "")
+        );
+        const overview = await this.service.getFastOverviewAfterLocalMutation();
+        return { ...res, overview };
+      }
+
+      case "delete_project": {
+        const res = await this.service.deleteProject(
+          String(p.projectId ?? ""),
+          String(p.confirmProjectId ?? "")
+        );
+        const overview = await this.service.getFastOverviewAfterLocalMutation();
+        return { ...res, overview };
+      }
+
+      case "update_preferences": {
+        const cloudContextChanged =
+          typeof p.demoMode === "boolean" ||
+          p.gcloudPathOverride === null ||
+          typeof p.gcloudPathOverride === "string" ||
+          p.quotaProjectOverride === null ||
+          typeof p.quotaProjectOverride === "string";
+        this.service.updateSettings({
+          maskEmails: typeof p.maskEmails === "boolean" ? p.maskEmails : undefined,
+          cacheTtlHours: typeof p.cacheTtlHours === "number" ? p.cacheTtlHours : undefined,
+          gcloudPathOverride:
+            p.gcloudPathOverride === null || typeof p.gcloudPathOverride === "string"
+              ? (p.gcloudPathOverride as string | null)
+              : undefined,
+          quotaProjectOverride:
+            p.quotaProjectOverride === null || typeof p.quotaProjectOverride === "string"
+              ? (p.quotaProjectOverride as string | null)
+              : undefined,
+          demoMode: typeof p.demoMode === "boolean" ? p.demoMode : undefined,
+          locale: typeof p.locale === "string" ? (p.locale as LocalePreference) : undefined,
+          autoUpdatePlugin:
+            typeof p.autoUpdatePlugin === "boolean" ? p.autoUpdatePlugin : undefined,
+        });
+        if (p.progressive === true && cloudContextChanged) {
+          const bootstrap = await this.service.getBootstrap({ forceRefresh: false });
+          return { bootstrap };
+        }
+        const overview = cloudContextChanged
+          ? await this.service.getOverview({ forceRefresh: false })
+          : await this.service.getFastOverviewAfterLocalMutation();
+        return { overview };
+      }
+
+      case "configure_export_table": {
+        const overview = await this.service.configureExportTable({
+          billingAccountId: String(p.billingAccountId ?? ""),
+          tableId: typeof p.tableId === "string" ? p.tableId : undefined,
+          hostProjectId: typeof p.hostProjectId === "string" ? p.hostProjectId : undefined,
+          remove: Boolean(p.remove),
+        });
+        return { overview };
+      }
+
+      case "enable_service": {
+        const overview = await this.service.enableServiceApi(
+          String(p.projectId ?? ""),
+          String(p.serviceName ?? "")
+        );
+        return { overview };
+      }
+
+      case "auth_login": {
+        const overview = await this.service.startInteractiveLogin();
+        return { overview };
+      }
+
+      case "check_plugin_update": {
+        const overview = await this.service.checkPluginUpdate(true);
+        return { overview };
+      }
+
+      case "apply_plugin_update": {
+        const overview = await this.service.applyPluginUpdate();
+        return { overview };
+      }
+
+      default:
+        throw new Error(`Unknown UI action: ${action}`);
     }
   }
 

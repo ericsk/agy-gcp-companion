@@ -530,9 +530,8 @@ describe("Sidecar HTTP Server Security & API Integration", () => {
       });
     });
 
-    const sidecarCwd = join(ROOT, "sidecars", "gcp-companion");
-    const proc = spawn(process.execPath, ["../../dist/sidecar.mjs"], {
-      cwd: sidecarCwd,
+    const proc = spawn(process.execPath, ["dist/sidecar.mjs"], {
+      cwd: ROOT,
       stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...process.env,

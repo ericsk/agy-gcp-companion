@@ -51,6 +51,7 @@ import {
   setLocalePreference,
   t,
 } from "./i18n/index.ts";
+import { subscribeMcpExternalRefresh } from "./mcp-app-bridge.ts";
 
 type ActiveTab = "overview" | "projects" | "billing";
 type OverviewBreakdownMode = "projects" | "accounts" | "services";
@@ -5104,4 +5105,18 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
   });
 }
 
-void loadData(false);
+let externalRefreshSubscribed = false;
+
+export function bootCompanionApp(): void {
+  if (!externalRefreshSubscribed) {
+    externalRefreshSubscribed = true;
+    subscribeMcpExternalRefresh(() => {
+      void loadData(false);
+    });
+  }
+  void loadData(false);
+}
+
+if (!(globalThis as { __AGY_DEFER_AUTO_BOOT__?: boolean }).__AGY_DEFER_AUTO_BOOT__) {
+  bootCompanionApp();
+}

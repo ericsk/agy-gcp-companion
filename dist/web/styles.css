@@ -1,14 +1,14 @@
 :root {
   color-scheme: light dark;
-  --bg-canvas: #f7f9fc;
-  --bg-surface: #ffffff;
-  --bg-subtle: #f1f4f9;
+  --bg-canvas: var(--color-background-primary, #f7f9fc);
+  --bg-surface: var(--color-background-secondary, #ffffff);
+  --bg-subtle: var(--color-background-tertiary, #f1f4f9);
   --bg-hover: #e9eef6;
-  --border-subtle: #dde3ee;
-  --border-strong: #c4cfdf;
-  --text-primary: #1b222c;
-  --text-secondary: #536072;
-  --text-muted: #6e7b8f;
+  --border-subtle: var(--color-border-primary, #dde3ee);
+  --border-strong: var(--color-border-secondary, #c4cfdf);
+  --text-primary: var(--color-text-primary, #1b222c);
+  --text-secondary: var(--color-text-secondary, #536072);
+  --text-muted: var(--color-text-tertiary, #6e7b8f);
   --accent: #1a73e8;
   --accent-soft: rgba(26, 115, 232, 0.12);
   --accent-hover: #1558b0;
@@ -21,21 +21,21 @@
   --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.05);
   --radius-md: 10px;
   --radius-sm: 6px;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif);
   font-size: 13px;
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
-    --bg-canvas: #13161c;
-    --bg-surface: #1b2028;
-    --bg-subtle: #232934;
+  :root:not([data-theme="light"]) {
+    --bg-canvas: var(--color-background-primary, #13161c);
+    --bg-surface: var(--color-background-secondary, #1b2028);
+    --bg-subtle: var(--color-background-tertiary, #232934);
     --bg-hover: #2b3240;
-    --border-subtle: #2e3646;
-    --border-strong: #3e485c;
-    --text-primary: #e8edf5;
-    --text-secondary: #a8b3c7;
-    --text-muted: #8290a8;
+    --border-subtle: var(--color-border-primary, #2e3646);
+    --border-strong: var(--color-border-secondary, #3e485c);
+    --text-primary: var(--color-text-primary, #e8edf5);
+    --text-secondary: var(--color-text-secondary, #a8b3c7);
+    --text-muted: var(--color-text-tertiary, #8290a8);
     --accent: #6ea8fe;
     --accent-soft: rgba(110, 168, 254, 0.16);
     --accent-hover: #8bb9fe;
@@ -47,6 +47,52 @@
     --danger-soft: rgba(242, 139, 130, 0.16);
     --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.28);
   }
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg-canvas: var(--color-background-primary, #f7f9fc);
+  --bg-surface: var(--color-background-secondary, #ffffff);
+  --bg-subtle: var(--color-background-tertiary, #f1f4f9);
+  --bg-hover: #e9eef6;
+  --border-subtle: var(--color-border-primary, #dde3ee);
+  --border-strong: var(--color-border-secondary, #c4cfdf);
+  --text-primary: var(--color-text-primary, #1b222c);
+  --text-secondary: var(--color-text-secondary, #536072);
+  --text-muted: var(--color-text-tertiary, #6e7b8f);
+  --accent: #1a73e8;
+  --accent-soft: rgba(26, 115, 232, 0.12);
+  --accent-hover: #1558b0;
+  --good: #188038;
+  --good-soft: rgba(24, 128, 56, 0.13);
+  --warn: #b06000;
+  --warn-soft: rgba(249, 171, 0, 0.18);
+  --danger: #c5221f;
+  --danger-soft: rgba(197, 34, 31, 0.12);
+  --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.05);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: var(--color-background-primary, #13161c);
+  --bg-surface: var(--color-background-secondary, #1b2028);
+  --bg-subtle: var(--color-background-tertiary, #232934);
+  --bg-hover: #2b3240;
+  --border-subtle: var(--color-border-primary, #2e3646);
+  --border-strong: var(--color-border-secondary, #3e485c);
+  --text-primary: var(--color-text-primary, #e8edf5);
+  --text-secondary: var(--color-text-secondary, #a8b3c7);
+  --text-muted: var(--color-text-tertiary, #8290a8);
+  --accent: #6ea8fe;
+  --accent-soft: rgba(110, 168, 254, 0.16);
+  --accent-hover: #8bb9fe;
+  --good: #5bb974;
+  --good-soft: rgba(91, 185, 116, 0.16);
+  --warn: #fdd663;
+  --warn-soft: rgba(253, 214, 99, 0.16);
+  --danger: #f28b82;
+  --danger-soft: rgba(242, 139, 130, 0.16);
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.28);
 }
 
 * {
@@ -1209,9 +1255,17 @@ body {
 }
 
 @media (prefers-color-scheme: dark) {
-  .btn-primary {
+  :root:not([data-theme="light"]) .btn-primary {
     color: #0e141f;
   }
+}
+
+:root[data-theme="dark"] .btn-primary {
+  color: #0e141f;
+}
+
+:root[data-theme="light"] .btn-primary {
+  color: #ffffff;
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -1925,4 +1979,22 @@ body {
 
 .toast-info {
   border-left: 3px solid var(--accent);
+}
+
+/* Wide global sidebar viewport refinement */
+@media (min-width: 780px) {
+  .top-header {
+    padding: 12px 20px 10px;
+  }
+
+  .tab-bar {
+    padding: 0 20px;
+  }
+
+  .main-body {
+    padding: 16px 20px 24px;
+    max-width: 960px;
+    width: 100%;
+    margin: 0 auto;
+  }
 }

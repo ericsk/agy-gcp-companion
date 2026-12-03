@@ -1088,4 +1088,234 @@ describe("Browser UI Runtime Execution (dist/web/app.js)", () => {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("routes api.ts calls through window.__AGY_MCP_APP_BRIDGE__ when present", async () => {
+    const prevWindow = (globalThis as Record<string, unknown>).window;
+    const prevFetch = globalThis.fetch;
+
+    const calls: Array<{
+      action: string;
+      payload?: Record<string, unknown>;
+      isMutation?: boolean;
+    }> = [];
+    let fetchInvoked = false;
+
+    const initialBootstrap = {
+      auth: {
+        authenticated: true,
+        source: "gcloud",
+        gcloudInstalled: true,
+        gcloudBinaryPath: "/usr/bin/gcloud",
+        activeAccount: "dev@example.com",
+        maskedActiveAccount: "d***@example.com",
+        activeProject: "demo-proj-1",
+        accounts: ["dev@example.com"],
+        setupHint: null,
+      },
+      preferences: {
+        pinnedProjects: ["demo-proj-1"],
+        billingExportTables: {},
+        cacheTtlMs: 6 * 3_600_000,
+        maskEmails: false,
+        gcloudPathOverride: null,
+        quotaProjectOverride: null,
+        demoMode: false,
+      },
+      spendConfigured: false,
+    };
+    let pendingBoot: unknown = initialBootstrap;
+
+    const fakeOverview = {
+      auth: initialBootstrap.auth,
+      preferences: initialBootstrap.preferences,
+      summary: {
+        totalProjects: 1,
+        openBillingAccounts: 1,
+        unbilledProjects: 0,
+        spendConfigured: false,
+      },
+      projects: [],
+      billingAccounts: [],
+      spend: { configured: false },
+      warnings: [],
+    };
+
+    const bridge = {
+      consumeInitialBootstrap() {
+        const next = pendingBoot;
+        pendingBoot = null;
+        return next;
+      },
+      async callUiAction<T>(
+        action: string,
+        payload?: Record<string, unknown>,
+        isMutation?: boolean
+      ): Promise<T> {
+        calls.push({ action, payload, isMutation });
+        if (action === "bootstrap") {
+          return { ...initialBootstrap, refreshed: Boolean(payload?.forceRefresh) } as T;
+        }
+        if (action === "discover_export_tables") {
+          return { tables: [{ tableId: "p.ds.gcp_billing_export_v1_01", billingAccountId: "01" }] } as T;
+        }
+        if (action === "set_active_account" && payload?.progressive === true) {
+          return { activeAccount: String(payload.account) } as T;
+        }
+        if (action === "update_preferences" && payload?.progressive === true) {
+          return { bootstrap: initialBootstrap } as T;
+        }
+        if (
+          action === "set_active_project" ||
+          action === "set_active_account" ||
+          action === "pin_project" ||
+          action === "update_preferences" ||
+          action === "configure_export_table" ||
+          action === "enable_service" ||
+          action === "auth_login" ||
+          action === "check_plugin_update" ||
+          action === "apply_plugin_update"
+        ) {
+          return { overview: fakeOverview } as T;
+        }
+        if (action === "set_project_billing" || action === "delete_project") {
+          return { ok: true, overview: fakeOverview } as T;
+        }
+        return { ok: true, action } as T;
+      },
+      async openExternalLink(_url: string): Promise<boolean> {
+        return true;
+      },
+      onExternalRefresh(_listener: () => void): () => void {
+        return () => {};
+      },
+    };
+
+    (globalThis as Record<string, unknown>).window = {
+      __AGY_MCP_APP_BRIDGE__: bridge,
+    };
+    globalThis.fetch = (async () => {
+      fetchInvoked = true;
+      throw new Error("HTTP fetch must not be called while MCP App bridge is active");
+    }) as typeof fetch;
+
+    try {
+      const api = await import("../dist/web/api.js");
+
+      // 1. First non-forced bootstrap consumes initial payload with 0 RPC calls
+      const firstBoot = await api.fetchBootstrap(false);
+      assert.equal(firstBoot.auth.activeProject, "demo-proj-1");
+      assert.equal(calls.length, 0, "Expected initial bootstrap to consume cached payload with 0 RPC calls");
+
+      // 2. Subsequent bootstrap calls RPC with forceRefresh flag
+      await api.fetchBootstrap(true);
+      assert.deepEqual(calls.at(-1), {
+        action: "bootstrap",
+        payload: { forceRefresh: true },
+        isMutation: false,
+      });
+
+      // 3. Read actions route with isMutation = false
+      await api.fetchProjectsSection(false);
+      assert.deepEqual(calls.at(-1), {
+        action: "projects",
+        payload: { forceRefresh: false },
+        isMutation: false,
+      });
+
+      await api.fetchBillingSection(false);
+      assert.deepEqual(calls.at(-1), {
+        action: "billing",
+        payload: { forceRefresh: false },
+        isMutation: false,
+      });
+
+      await api.fetchBudgetsSection(false);
+      assert.deepEqual(calls.at(-1), {
+        action: "budgets",
+        payload: { forceRefresh: false },
+        isMutation: false,
+      });
+
+      await api.fetchSpendSection(true);
+      assert.deepEqual(calls.at(-1), {
+        action: "spend",
+        payload: { forceRefresh: true },
+        isMutation: false,
+      });
+
+      await api.fetchProjectBreakdownApi("demo-proj-1");
+      assert.deepEqual(calls.at(-1), {
+        action: "project_breakdown",
+        payload: { projectId: "demo-proj-1" },
+        isMutation: false,
+      });
+
+      const tables = await api.discoverExportTablesApi("demo-proj-1");
+      assert.equal(tables.length, 1);
+      assert.deepEqual(calls.at(-1), {
+        action: "discover_export_tables",
+        payload: { hostProjectId: "demo-proj-1" },
+        isMutation: false,
+      });
+
+      // 4. Mutation actions route with isMutation = true
+      const pinOv = await api.togglePinProject("demo-proj-1", false);
+      assert.equal(pinOv, fakeOverview);
+      assert.deepEqual(calls.at(-1), {
+        action: "pin_project",
+        payload: { projectId: "demo-proj-1", pinned: false },
+        isMutation: true,
+      });
+
+      const projOv = await api.switchActiveProject("demo-proj-2");
+      assert.equal(projOv, fakeOverview);
+      assert.deepEqual(calls.at(-1), {
+        action: "set_active_project",
+        payload: { projectId: "demo-proj-2" },
+        isMutation: true,
+      });
+
+      const acctProg = await api.switchActiveAccountProgressive("ops@example.com");
+      assert.equal(acctProg.activeAccount, "ops@example.com");
+      assert.deepEqual(calls.at(-1), {
+        action: "set_active_account",
+        payload: { account: "ops@example.com", progressive: true },
+        isMutation: true,
+      });
+
+      const prefsBoot = await api.updateCloudPreferencesProgressive({ demoMode: true });
+      assert.equal(prefsBoot.auth.activeProject, "demo-proj-1");
+      assert.deepEqual(calls.at(-1), {
+        action: "update_preferences",
+        payload: { demoMode: true, progressive: true },
+        isMutation: true,
+      });
+
+      await api.setProjectBillingAccountApi("demo-proj-1", "01AAAA-BBBBBB-CCCCCC");
+      assert.deepEqual(calls.at(-1), {
+        action: "set_project_billing",
+        payload: { projectId: "demo-proj-1", billingAccountId: "01AAAA-BBBBBB-CCCCCC" },
+        isMutation: true,
+      });
+
+      await api.deleteProjectApi("demo-proj-1", "demo-proj-1");
+      assert.deepEqual(calls.at(-1), {
+        action: "delete_project",
+        payload: { projectId: "demo-proj-1", confirmProjectId: "demo-proj-1" },
+        isMutation: true,
+      });
+
+      await api.enableGcpServiceApi("demo-proj-1", "cloudbilling.googleapis.com");
+      assert.deepEqual(calls.at(-1), {
+        action: "enable_service",
+        payload: { projectId: "demo-proj-1", serviceName: "cloudbilling.googleapis.com" },
+        isMutation: true,
+      });
+
+      assert.equal(fetchInvoked, false, "Expected zero HTTP fetch calls in MCP App mode");
+    } finally {
+      (globalThis as Record<string, unknown>).window = prevWindow;
+      globalThis.fetch = prevFetch;
+    }
+  });
 });

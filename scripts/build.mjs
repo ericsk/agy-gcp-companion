@@ -2,11 +2,13 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statS
 import { stripTypeScriptTypes } from "node:module";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { build as esbuild } from "esbuild";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SRC_DIR = join(ROOT, "src");
 const DIST_DIR = join(ROOT, "dist");
 const WORKSPACE_PLUGIN_DIR = join(ROOT, ".agents", "plugins", "agy-gcp-companion");
+const PKG_VERSION = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf-8")).version || "1.3.0";
 
 function walkFiles(dir) {
   const out = [];
@@ -48,6 +50,7 @@ function buildWebBundle(distWebDir) {
     "i18n/index.js",
     "dom.js",
     "charts.js",
+    "mcp-app-bridge.js",
     "api.js",
     "app.js",
   ];
@@ -67,7 +70,104 @@ function buildWebBundle(distWebDir) {
   writeFileSync(join(distWebDir, "bundle.js"), iife, "utf-8");
 }
 
-function build() {
+async function buildMcpAppHtml() {
+  const bundled = await esbuild({
+    entryPoints: [join(SRC_DIR, "web", "mcp-app-entry.ts")],
+    bundle: true,
+    write: false,
+    format: "iife",
+    platform: "browser",
+    target: ["es2022"],
+    charset: "utf8",
+    minify: true,
+    banner: {
+      js: "globalThis.__AGY_DEFER_AUTO_BOOT__ = true;",
+    },
+    define: {
+      __APP_VERSION__: JSON.stringify(PKG_VERSION),
+    },
+  });
+
+  if (!bundled.outputFiles || bundled.outputFiles.length === 0) {
+    throw new Error("esbuild produced no output for src/web/mcp-app-entry.ts");
+  }
+
+  const jsCode = bundled.outputFiles[0].text.replace(/<\/script/gi, "<\\/script");
+  const cssCode = readFileSync(join(SRC_DIR, "web", "styles.css"), "utf-8").replace(
+    /<\/style/gi,
+    "<\\/style"
+  );
+  const logoSvg = readFileSync(join(ROOT, "assets", "logo.svg"), "utf-8");
+  const logoDataUri = `data:image/svg+xml;base64,${Buffer.from(logoSvg, "utf-8").toString("base64")}`;
+
+  const html = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>GCP Companion</title>
+    <style>${cssCode}</style>
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <header class="top-header">
+        <div class="brand-row">
+          <div class="brand-left">
+            <img class="brand-logo" src="${logoDataUri}" alt="" width="20" height="20" />
+            <span class="brand-title">GCP Companion</span>
+          </div>
+          <div class="brand-right">
+            <span class="skeleton sk-pill-sm" aria-hidden="true"></span>
+          </div>
+        </div>
+        <div class="context-row" aria-hidden="true">
+          <span class="skeleton sk-pill-lg"></span>
+          <span class="skeleton sk-pill-md"></span>
+        </div>
+      </header>
+      <nav class="tab-bar" aria-hidden="true">
+        <span class="tab-btn tab-btn-active">Overview</span>
+        <span class="tab-btn">Projects</span>
+        <span class="tab-btn">Billing</span>
+      </nav>
+      <main class="main-body" aria-busy="true">
+        <div class="tab-panel">
+          <section class="card skeleton-card" aria-hidden="true">
+            <div class="skeleton sk-line-sm"></div>
+            <div class="skeleton sk-hero-amt"></div>
+            <div class="skeleton sk-chart-box"></div>
+          </section>
+          <section class="card skeleton-card" aria-hidden="true">
+            <div class="skeleton sk-line-md"></div>
+            <div class="skeleton sk-line-lg"></div>
+            <div class="skeleton sk-line-md"></div>
+          </section>
+        </div>
+      </main>
+    </div>
+    <div id="toast-root" class="toast-stack" role="status" aria-live="polite"></div>
+    <script>${jsCode}</script>
+  </body>
+</html>
+`;
+
+  const byteLength = Buffer.byteLength(html, "utf-8");
+  if (byteLength >= 1024 * 1024) {
+    throw new Error(
+      `dist/gcp-companion-app.html exceeds 1 MiB budget (${byteLength} bytes)`
+    );
+  }
+  if (/<script\b[^>]*\bsrc\s*=/i.test(html) || /<link\b[^>]*\bhref\s*=/i.test(html)) {
+    throw new Error(
+      "dist/gcp-companion-app.html must not contain external <script src=...> or <link href=...> tags"
+    );
+  }
+
+  writeFileSync(join(DIST_DIR, "gcp-companion-app.html"), html, "utf-8");
+  return byteLength;
+}
+
+async function build() {
   rmSync(DIST_DIR, { recursive: true, force: true });
   mkdirSync(DIST_DIR, { recursive: true });
 
@@ -76,7 +176,12 @@ function build() {
 
   for (const srcFile of allSrcFiles) {
     const relPath = relative(SRC_DIR, srcFile);
-    const isWeb = relPath.startsWith("web/") || relPath.startsWith("web\\");
+    const normalizedRel = relPath.replace(/\\/g, "/");
+    if (normalizedRel === "web/mcp-app-entry.ts") {
+      continue;
+    }
+
+    const isWeb = normalizedRel.startsWith("web/");
     const ext = extname(srcFile);
 
     if (ext === ".ts") {
@@ -101,16 +206,19 @@ function build() {
     }
   }
 
-  // Copy logo.svg into dist/web/logo.svg so relative `./logo.svg` always resolves directly too
+  // Copy logo.svg into dist/web/logo.svg so relative `./logo.svg` always resolves directly in dev:sidecar
   const rootLogo = join(ROOT, "assets", "logo.svg");
   if (existsSync(rootLogo)) {
     cpSync(rootLogo, join(DIST_DIR, "web", "logo.svg"));
   }
 
-  // Build self-contained classic script bundle (dist/web/bundle.js) to avoid ESM CORS / subpath waterfall issues in sidecar webviews
+  // Build self-contained classic script bundle (dist/web/bundle.js) for local dev:sidecar preview
   buildWebBundle(join(DIST_DIR, "web"));
 
-  // Create root entry shims expected by sidecar.json and mcp_config.json
+  // Build single-file Antigravity MCP App HTML (dist/gcp-companion-app.html)
+  const mcpAppHtmlBytes = await buildMcpAppHtml();
+
+  // Create root entry shims expected by dev:sidecar and mcp_config.json
   writeFileSync(
     join(DIST_DIR, "sidecar.mjs"),
     'import { startSidecarServer } from "./sidecar/server.mjs";\n' +
@@ -136,7 +244,7 @@ function build() {
   // Stage workspace-local plugin copy under .agents/plugins/agy-gcp-companion for instant workspace discovery
   rmSync(WORKSPACE_PLUGIN_DIR, { recursive: true, force: true });
   mkdirSync(WORKSPACE_PLUGIN_DIR, { recursive: true });
-  for (const item of ["plugin.json", "mcp_config.json", "LICENSE", "README.md", "assets", "sidecars", "skills", "dist"]) {
+  for (const item of ["plugin.json", "mcp_config.json", "LICENSE", "README.md", "assets", "skills", "dist"]) {
     const srcItem = join(ROOT, item);
     if (existsSync(srcItem)) {
       cpSync(srcItem, join(WORKSPACE_PLUGIN_DIR, item), { recursive: true });
@@ -144,8 +252,8 @@ function build() {
   }
 
   console.log(
-    `[agy-gcp-companion] Built ${compiledCount} TypeScript modules -> dist/ & staged workspace plugin (.agents/plugins/agy-gcp-companion)`
+    `[agy-gcp-companion] Built ${compiledCount} TypeScript modules + MCP App HTML (${(mcpAppHtmlBytes / 1024).toFixed(1)} KiB) -> dist/ & staged workspace plugin (.agents/plugins/agy-gcp-companion)`
   );
 }
 
-build();
+await build();

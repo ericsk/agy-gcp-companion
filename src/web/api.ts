@@ -12,6 +12,11 @@ import type {
   ProjectDeleteResult,
   ProjectSpendSummary,
 } from "../core/types.ts";
+import {
+  callMcpUiAction,
+  consumeInitialMcpBootstrap,
+  isMcpAppMode,
+} from "./mcp-app-bridge.ts";
 
 interface SessionState {
   csrfToken: string;
@@ -130,6 +135,13 @@ async function apiPost<T>(
 export async function fetchBootstrap(
   forceRefresh = false
 ): Promise<CompanionBootstrapResponse> {
+  if (isMcpAppMode()) {
+    if (!forceRefresh) {
+      const initial = consumeInitialMcpBootstrap();
+      if (initial) return initial;
+    }
+    return callMcpUiAction<CompanionBootstrapResponse>("bootstrap", { forceRefresh }, false);
+  }
   const query = forceRefresh ? "?refresh=1" : "";
   const res = await fetchEndpoint(`api/bootstrap${query}`, {
     method: "GET",
@@ -162,6 +174,9 @@ export async function fetchBootstrap(
 export async function fetchProjectsSection(
   forceRefresh = false
 ): Promise<CompanionProjectsResponse> {
+  if (isMcpAppMode()) {
+    return callMcpUiAction<CompanionProjectsResponse>("projects", { forceRefresh }, false);
+  }
   const query = forceRefresh ? "?refresh=1" : "";
   const res = await fetchEndpoint(`api/projects${query}`, {
     method: "GET",
@@ -183,6 +198,9 @@ export async function fetchProjectsSection(
 export async function fetchBillingSection(
   forceRefresh = false
 ): Promise<CompanionBillingResponse> {
+  if (isMcpAppMode()) {
+    return callMcpUiAction<CompanionBillingResponse>("billing", { forceRefresh }, false);
+  }
   const query = forceRefresh ? "?refresh=1" : "";
   const res = await fetchEndpoint(`api/billing${query}`, {
     method: "GET",
@@ -211,6 +229,9 @@ export async function fetchBillingSection(
 export async function fetchBudgetsSection(
   forceRefresh = false
 ): Promise<CompanionBudgetsResponse> {
+  if (isMcpAppMode()) {
+    return callMcpUiAction<CompanionBudgetsResponse>("budgets", { forceRefresh }, false);
+  }
   const query = forceRefresh ? "?refresh=1" : "";
   const res = await fetchEndpoint(`api/budgets${query}`, {
     method: "GET",
@@ -232,6 +253,9 @@ export async function fetchBudgetsSection(
 export async function fetchSpendSection(
   forceRefresh = false
 ): Promise<CompanionSpendResponse> {
+  if (isMcpAppMode()) {
+    return callMcpUiAction<CompanionSpendResponse>("spend", { forceRefresh }, false);
+  }
   const query = forceRefresh ? "?refresh=1" : "";
   const res = await fetchEndpoint(`api/spend${query}`, {
     method: "GET",
@@ -267,6 +291,13 @@ export async function fetchSpendSection(
 export async function switchActiveAccountProgressive(
   account: string
 ): Promise<{ activeAccount: string }> {
+  if (isMcpAppMode()) {
+    return callMcpUiAction<{ activeAccount: string }>(
+      "set_active_account",
+      { account, progressive: true },
+      true
+    );
+  }
   return apiPost<{ activeAccount: string }>("./api/active-account", {
     account,
     progressive: true,
@@ -278,6 +309,25 @@ export async function updateCloudPreferencesProgressive(prefs: {
   quotaProjectOverride?: string | null;
   demoMode?: boolean;
 }): Promise<CompanionBootstrapResponse> {
+  if (isMcpAppMode()) {
+    const data = await callMcpUiAction<{
+      bootstrap?: CompanionBootstrapResponse;
+      overview?: CompanionOverviewResponse;
+    }>("update_preferences", { ...prefs, progressive: true }, true);
+    if (data.bootstrap) {
+      return data.bootstrap;
+    }
+    if (data.overview) {
+      return {
+        auth: data.overview.auth,
+        preferences: data.overview.preferences,
+        pluginUpdate: data.overview.pluginUpdate,
+        spendConfigured: data.overview.summary.spendConfigured,
+        cachedOverview: data.overview,
+      };
+    }
+    throw new Error("Unexpected response from preferences update.");
+  }
   const data = await apiPost<{
     bootstrap?: CompanionBootstrapResponse;
     overview?: CompanionOverviewResponse;
@@ -301,6 +351,9 @@ export async function updateCloudPreferencesProgressive(prefs: {
 }
 
 export async function fetchOverview(forceRefresh = false): Promise<CompanionOverviewResponse> {
+  if (isMcpAppMode()) {
+    return callMcpUiAction<CompanionOverviewResponse>("overview", { forceRefresh }, false);
+  }
   await ensureSession(false);
   const query = forceRefresh ? "?refresh=1" : "";
   const res = await fetchEndpoint(`api/overview${query}`, {
@@ -316,6 +369,14 @@ export async function fetchOverview(forceRefresh = false): Promise<CompanionOver
 }
 
 export async function switchActiveProject(projectId: string): Promise<CompanionOverviewResponse> {
+  if (isMcpAppMode()) {
+    const data = await callMcpUiAction<{ overview: CompanionOverviewResponse }>(
+      "set_active_project",
+      { projectId },
+      true
+    );
+    return data.overview;
+  }
   const data = await apiPost<{ overview: CompanionOverviewResponse }>("./api/active-project", {
     projectId,
   });
@@ -323,6 +384,14 @@ export async function switchActiveProject(projectId: string): Promise<CompanionO
 }
 
 export async function switchActiveAccount(account: string): Promise<CompanionOverviewResponse> {
+  if (isMcpAppMode()) {
+    const data = await callMcpUiAction<{ overview: CompanionOverviewResponse }>(
+      "set_active_account",
+      { account },
+      true
+    );
+    return data.overview;
+  }
   const data = await apiPost<{ overview: CompanionOverviewResponse }>("./api/active-account", {
     account,
   });
@@ -333,6 +402,14 @@ export async function togglePinProject(
   projectId: string,
   pinned: boolean
 ): Promise<CompanionOverviewResponse> {
+  if (isMcpAppMode()) {
+    const data = await callMcpUiAction<{ overview: CompanionOverviewResponse }>(
+      "pin_project",
+      { projectId, pinned },
+      true
+    );
+    return data.overview;
+  }
   const data = await apiPost<{ overview: CompanionOverviewResponse }>("./api/pin-project", {
     projectId,
     pinned,
@@ -344,6 +421,13 @@ export async function setProjectBillingAccountApi(
   projectId: string,
   billingAccountId: string
 ): Promise<ProjectBillingUpdateResult & { overview: CompanionOverviewResponse }> {
+  if (isMcpAppMode()) {
+    return callMcpUiAction<ProjectBillingUpdateResult & { overview: CompanionOverviewResponse }>(
+      "set_project_billing",
+      { projectId, billingAccountId },
+      true
+    );
+  }
   return apiPost<ProjectBillingUpdateResult & { overview: CompanionOverviewResponse }>(
     "./api/project-billing",
     {
@@ -357,6 +441,13 @@ export async function deleteProjectApi(
   projectId: string,
   confirmProjectId: string
 ): Promise<ProjectDeleteResult & { overview: CompanionOverviewResponse }> {
+  if (isMcpAppMode()) {
+    return callMcpUiAction<ProjectDeleteResult & { overview: CompanionOverviewResponse }>(
+      "delete_project",
+      { projectId, confirmProjectId },
+      true
+    );
+  }
   return apiPost<ProjectDeleteResult & { overview: CompanionOverviewResponse }>(
     "./api/delete-project",
     {
@@ -375,6 +466,14 @@ export async function updateCompanionPreferences(prefs: {
   locale?: LocalePreference;
   autoUpdatePlugin?: boolean;
 }): Promise<CompanionOverviewResponse> {
+  if (isMcpAppMode()) {
+    const data = await callMcpUiAction<{ overview: CompanionOverviewResponse }>(
+      "update_preferences",
+      prefs,
+      true
+    );
+    return data.overview;
+  }
   const data = await apiPost<{ overview: CompanionOverviewResponse }>("./api/preferences", prefs);
   return data.overview;
 }
@@ -382,6 +481,14 @@ export async function updateCompanionPreferences(prefs: {
 export async function discoverExportTablesApi(
   hostProjectId: string
 ): Promise<DiscoveredBillingTable[]> {
+  if (isMcpAppMode()) {
+    const data = await callMcpUiAction<{ tables: DiscoveredBillingTable[] }>(
+      "discover_export_tables",
+      { hostProjectId },
+      false
+    );
+    return data.tables;
+  }
   const data = await apiPost<{ tables: DiscoveredBillingTable[] }>(
     "./api/billing-export/discover",
     { hostProjectId }
@@ -395,6 +502,14 @@ export async function configureExportTableApi(params: {
   hostProjectId?: string;
   remove?: boolean;
 }): Promise<CompanionOverviewResponse> {
+  if (isMcpAppMode()) {
+    const data = await callMcpUiAction<{ overview: CompanionOverviewResponse }>(
+      "configure_export_table",
+      params,
+      true
+    );
+    return data.overview;
+  }
   const data = await apiPost<{ overview: CompanionOverviewResponse }>(
     "./api/billing-export/configure",
     params
@@ -408,6 +523,14 @@ export async function fetchProjectBreakdownApi(projectId: string): Promise<{
   consoleLinks: Record<string, string>;
   spendConfigured: boolean;
 }> {
+  if (isMcpAppMode()) {
+    return callMcpUiAction<{
+      project: GcpProject | null;
+      spend: ProjectSpendSummary | null;
+      consoleLinks: Record<string, string>;
+      spendConfigured: boolean;
+    }>("project_breakdown", { projectId }, false);
+  }
   const res = await fetchEndpoint(
     `api/project-breakdown?projectId=${encodeURIComponent(projectId)}`,
     {
@@ -433,6 +556,14 @@ export async function enableGcpServiceApi(
   projectId: string,
   serviceName: string
 ): Promise<CompanionOverviewResponse> {
+  if (isMcpAppMode()) {
+    const data = await callMcpUiAction<{ overview: CompanionOverviewResponse }>(
+      "enable_service",
+      { projectId, serviceName },
+      true
+    );
+    return data.overview;
+  }
   const data = await apiPost<{ overview: CompanionOverviewResponse }>("./api/enable-service", {
     projectId,
     serviceName,
@@ -441,6 +572,14 @@ export async function enableGcpServiceApi(
 }
 
 export async function startBrowserLoginApi(): Promise<CompanionOverviewResponse> {
+  if (isMcpAppMode()) {
+    const data = await callMcpUiAction<{ overview: CompanionOverviewResponse }>(
+      "auth_login",
+      {},
+      true
+    );
+    return data.overview;
+  }
   const data = await apiPost<{ overview: CompanionOverviewResponse }>(
     "./api/auth-login",
     {},
@@ -451,6 +590,14 @@ export async function startBrowserLoginApi(): Promise<CompanionOverviewResponse>
 }
 
 export async function checkPluginUpdateApi(): Promise<CompanionOverviewResponse> {
+  if (isMcpAppMode()) {
+    const data = await callMcpUiAction<{ overview: CompanionOverviewResponse }>(
+      "check_plugin_update",
+      {},
+      true
+    );
+    return data.overview;
+  }
   const data = await apiPost<{ overview: CompanionOverviewResponse }>(
     "./api/plugin-update/check",
     {},
@@ -461,6 +608,14 @@ export async function checkPluginUpdateApi(): Promise<CompanionOverviewResponse>
 }
 
 export async function applyPluginUpdateApi(): Promise<CompanionOverviewResponse> {
+  if (isMcpAppMode()) {
+    const data = await callMcpUiAction<{ overview: CompanionOverviewResponse }>(
+      "apply_plugin_update",
+      {},
+      true
+    );
+    return data.overview;
+  }
   const data = await apiPost<{ overview: CompanionOverviewResponse }>(
     "./api/plugin-update/apply",
     {},
