@@ -16,6 +16,10 @@
 </p>
 
 <p align="center">
+  <strong>English</strong> · <a href="./README.zh-TW.md">繁體中文</a> · <a href="./README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
   <img src="./docs/screenshot-en.png" alt="GCP Companion MCP App Overview" width="500" />
 </p>
 
